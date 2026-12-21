@@ -22,6 +22,7 @@ Score each item independently against club/county competitive standards.
 Do NOT cluster scores around 50 -- if something is genuinely good, score it 80+. If genuinely poor, score it 30-.
 
 Each frame is labelled "Frame N" before its image. Where a skeleton is drawn, the measured joint angles are listed in the label; they are 2D angles in the image plane, so treat them as approximate.
+For exampleFrames, only choose frames whose label lists measured angles (they have a skeleton drawn). Use null if no such frame shows it.
 
 Analyze these ${fr.length} frames for each checklist item:
 ${checklist.map((c, i) => `${i + 1}. ${c}`).join("\n")}

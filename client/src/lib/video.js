@@ -3,6 +3,7 @@ import {
 } from "./calibration.js";
 import { floatMask, snapRope } from "./ropeDetect.js";
 import { laneSwimmerBox } from "./laneSwimmer.js";
+import { poseCheck } from "./poseCheck.js";
 
 // How far outside the ropes (metres) the black-out mask starts, so arms that
 // reach over a rope are not cut off before pose detection.
@@ -603,8 +604,11 @@ export async function extractTrackedFrames(
       const mapping = drawLetterboxed(oCtx, cap, cropBox.x, cropBox.y, cropBox.w, cropBox.h, OUT_W, OUT_H);
 
       // 7. Kinematics overlay on cropped canvas
+      // Only draw a skeleton (and measure angles) when the pose looks like a
+      // real swimmer -- fits on splash are small tangles with silly angles
       let angles = [];
-      if (poseReady && poseModule && tracked && landmarks && mapping) {
+      const plausible = !!landmarks && poseCheck(landmarks, OUT_W / OUT_H).ok;
+      if (poseReady && poseModule && tracked && plausible && mapping) {
         try {
           const remapped = landmarks.map(lm => {
             if (!lm) return lm;
@@ -639,7 +643,7 @@ export async function extractTrackedFrames(
       frames.push({
         preview:    preview.toDataURL("image/jpeg", 0.82).split(",")[1], // full frame for review
         data:       out.toDataURL("image/jpeg", 0.85).split(",")[1],     // cropped for Claude
-        frameIndex: idx, timestamp: t, tracked, angles, pool, approved: true,
+        frameIndex: idx, timestamp: t, tracked, angles, pool, hasPose: angles.length > 0, approved: true,
       });
 
     } catch (e) {
