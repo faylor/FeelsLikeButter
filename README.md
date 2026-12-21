@@ -43,6 +43,16 @@ npm run dev
 
 ---
 
+## Supabase (auth and storage)
+
+- **Login:** the Supabase account for this project is signed in with **GitHub** ("Continue with GitHub" at https://supabase.com/dashboard), not with an email and password.
+- **Paused projects:** Supabase pauses free-tier projects after a period of inactivity. If auth stops working, open the project in the Supabase dashboard and click **Restore project**, then wait a few minutes for it to come back.
+- **Environment variables:**
+  - Client (Vite): `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`
+  - Server: `SUPABASE_URL`, which is used to verify login tokens
+
+---
+
 ## Step 3 — Create the Heroku app
 
 ```bash
