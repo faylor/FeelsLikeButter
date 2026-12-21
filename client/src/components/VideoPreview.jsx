@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { T } from "../tokens.js";
 import { Rule, Label, Btn } from "./ui.jsx";
 import { extractPreviewFrames, extractRopeKeyframes } from "../lib/video.js";
+import { keyframeCalibration, DEFAULT_LANE_WIDTH } from "../lib/calibration.js";
 
 const BOX_COLORS = ["#E63946", "#2196F3", "#FF9800", "#9C27B0"];
 
@@ -32,6 +33,12 @@ function RopeCanvas({ frame, lines, onChange }) {
         const tw = ctx.measureText(label).width;
         ctx.fillRect(line.x1 * CW, line.y1 * CH - 18, tw + 8, 18);
         ctx.fillStyle = "#000"; ctx.fillText(label, line.x1 * CW + 4, line.y1 * CH - 4);
+        // Calibration points: the ends of the drag
+        [line.p1, line.p2].forEach(p => {
+          if (!p) return;
+          ctx.fillStyle = color; ctx.strokeStyle = "#000"; ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(p.x * CW, p.y * CH, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        });
       };
       drawLine(lines.upper, "#FFD600", "Upper");
       drawLine(lines.lower, "#00E5FF", "Lower");
@@ -82,7 +89,11 @@ function RopeCanvas({ frame, lines, onChange }) {
       // Clamp to canvas bounds
       y1n = Math.max(0.01, Math.min(0.99, y1n));
       y2n = Math.max(0.01, Math.min(0.99, y2n));
-      onChange({ ...lines, [drawing]: { x1: x1n, y1: y1n, x2: x2n, y2: y2n } });
+      // Keep the raw drag endpoints too: they are the calibration points
+      // (the two marks the user dragged between on this rope)
+      const p1 = { x: startPt.x / CW, y: startPt.y / CH };
+      const p2 = { x: end.x / CW, y: end.y / CH };
+      onChange({ ...lines, [drawing]: { x1: x1n, y1: y1n, x2: x2n, y2: y2n, p1, p2 } });
     }
     setDrawing(null); setStartPt(null); setLiveEnd(null);
   };
@@ -119,20 +130,40 @@ function RopeCanvas({ frame, lines, onChange }) {
 }
 
 // --- Keyframe editor modal ---------------------------------------------------
-function KeyframeEditor({ kf, onSave, onClose }) {
+const FONT = "'Helvetica Neue',Helvetica,Arial,sans-serif";
+
+function KeyframeEditor({ kf, onSave, onClose, lastMarks }) {
   const [lines, setLines] = useState({ upper: kf.upper, lower: kf.lower });
+  const [marks, setMarks] = useState(kf.marks || lastMarks || { left: "", right: "" });
+  const markInput = (key, label) => (
+    <label style={{ flex: 1, fontFamily: FONT, fontSize: 11, color: "rgba(255,255,255,0.75)" }}>
+      {label}
+      <input type="number" inputMode="decimal" step="0.5" value={marks[key] ?? ""}
+        onChange={e => setMarks(m => ({ ...m, [key]: e.target.value }))}
+        placeholder="m"
+        style={{ display: "block", width: "100%", marginTop: 4, padding: "6px 8px", fontSize: 13, boxSizing: "border-box" }} />
+    </label>
+  );
   return (
     <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.92)", zIndex: 300, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 16 }}>
       <div style={{ fontFamily: "'Helvetica Neue',Helvetica,Arial,sans-serif", fontSize: 12, color: "rgba(255,255,255,0.7)", marginBottom: 10 }}>
-        Adjust ropes at {kf.time.toFixed(1)}s -- drag to redraw
+        Ropes at {kf.time.toFixed(1)}s -- drag along each rope between the same two marks
       </div>
       <div style={{ width: "100%", maxWidth: 520 }}>
         <RopeCanvas frame={kf} lines={lines} onChange={setLines} />
+        <div style={{ fontFamily: FONT, fontSize: 11, color: "rgba(255,255,255,0.6)", margin: "10px 0 6px", lineHeight: 1.5 }}>
+          Optional: distance from the start wall of the marks at the left and right ends of your drags
+          (walls, 5 m float colour changes, 15 m marks). With these, speed and position are in metres.
+        </div>
+        <div style={{ display: "flex", gap: 10 }}>
+          {markInput("left", "Left end (m)")}
+          {markInput("right", "Right end (m)")}
+        </div>
       </div>
       <div style={{ display: "flex", gap: 12, marginTop: 14 }}>
         <button onClick={() => {
           console.log(`[KeyframeEditor] saving at ${kf.time.toFixed(1)}s:`, lines);
-          onSave(lines); onClose();
+          onSave({ ...lines, marks }); onClose();
         }}
           style={{ background: T.dark, border: "none", color: "#fff", padding: "10px 24px", fontSize: 12, cursor: "pointer", fontFamily: "'Helvetica Neue',Helvetica,Arial,sans-serif" }}>
           Save
@@ -154,6 +185,7 @@ function RopeKeyframesStep({ videoFile, initialSeed, onConfirm, onBack }) {
   const [editing, setEditing]       = useState(null);
   const [error, setError]           = useState(null);
   const [raceStartIdx, setRaceStartIdx] = useState(null); // index of race-start keyframe
+  const [laneWidth, setLaneWidth]   = useState(DEFAULT_LANE_WIDTH);
 
   useEffect(() => {
     if (!videoFile) return;
@@ -170,6 +202,9 @@ function RopeKeyframesStep({ videoFile, initialSeed, onConfirm, onBack }) {
     setKeyframes(prev => prev.map((kf, i) => i === idx ? { ...kf, ...lines } : kf));
 
   const bothDrawn = kf => kf.upper && kf.lower;
+  const lw = parseFloat(laneWidth) > 0.5 ? parseFloat(laneWidth) : DEFAULT_LANE_WIDTH;
+  const calOf = kf => keyframeCalibration(kf, lw);
+  const lastMarks = [...keyframes].reverse().find(k => k.marks?.left !== undefined && k.marks?.left !== "")?.marks;
   const readyCount = keyframes.filter(bothDrawn).length;
 
   if (loading) return (
@@ -192,9 +227,16 @@ function RopeKeyframesStep({ videoFile, initialSeed, onConfirm, onBack }) {
         </div>
         <Rule />
         <p style={{ fontFamily: "'Helvetica Neue',Helvetica,Arial,sans-serif", fontSize: 12, color: T.muted, lineHeight: 1.6, margin: "12px 0 0" }}>
-          Tap <strong>Adjust</strong> on each frame and draw the upper and lower ropes of your swimmer's lane.
-          Everything outside the ropes is blacked out -- crowd cannot be detected. Draw on as many frames as possible.
+          Tap <strong>Adjust</strong> on each frame. Drag along the upper rope and then the lower rope of your
+          swimmer's lane, starting and ending at the same two marks on both ropes. This calibrates the pool view,
+          so the lane follows the camera's perspective. More keyframes means better tracking when the camera pans.
         </p>
+        <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 10, fontFamily: FONT, fontSize: 12, color: T.mid }}>
+          Lane width (m)
+          <input type="number" inputMode="decimal" step="0.1" min="1" value={laneWidth}
+            onChange={e => setLaneWidth(e.target.value)}
+            style={{ width: 70, padding: "4px 6px", fontSize: 12 }} />
+        </label>
         {readyCount === 0 && (
           <div style={{ marginTop: 10, padding: "8px 12px", background: "#FFF0F0", borderLeft: `3px solid ${T.red}`, fontFamily: "'Helvetica Neue',Helvetica,Arial,sans-serif", fontSize: 12, color: T.red }}>
             Draw ropes on at least one keyframe to continue
@@ -226,7 +268,7 @@ function RopeKeyframesStep({ videoFile, initialSeed, onConfirm, onBack }) {
                     {isRaceStart ? "Race start" : "Mark start"}
                   </button>
                   <span style={{ fontFamily: "'Helvetica Neue',Helvetica,Arial,sans-serif", fontSize: 10, color: ok ? "#00E676" : "#FFD600" }}>
-                    {ok ? "Ropes set" : kf.upper || kf.lower ? "Partial" : "Not drawn"}
+                    {ok ? (calOf(kf)?.metric ? "Calibrated (m)" : calOf(kf) ? "Ropes set" : "Redraw ropes") : kf.upper || kf.lower ? "Partial" : "Not drawn"}
                   </span>
                 </div>
               </div>
@@ -243,6 +285,7 @@ function RopeKeyframesStep({ videoFile, initialSeed, onConfirm, onBack }) {
       {editing !== null && keyframes[editing] && (
         <KeyframeEditor
           kf={keyframes[editing]}
+          lastMarks={lastMarks}
           onSave={(lines) => saveKf(editing, lines)}
           onClose={() => setEditing(null)}
         />
@@ -250,7 +293,7 @@ function RopeKeyframesStep({ videoFile, initialSeed, onConfirm, onBack }) {
 
       {/* Action bar */}
       <div style={{ position: "fixed", bottom: 72, left: "50%", transform: "translateX(-50%)", width: "100%", maxWidth: 480, background: T.white, borderTop: `1px solid ${T.rule}`, padding: "14px 16px" }}>
-        <Btn onClick={() => onConfirm(keyframes, raceStartIdx !== null ? keyframes[raceStartIdx].time : null)}
+        <Btn onClick={() => onConfirm(keyframes, raceStartIdx !== null ? keyframes[raceStartIdx].time : null, lw)}
           style={{ opacity: readyCount > 0 ? 1 : 0.4, pointerEvents: readyCount > 0 ? "auto" : "none" }}>
           {readyCount > 0 ? `Confirm ${keyframes.length} keyframes -- Next` : "Draw ropes on at least one frame first"}
         </Btn>
@@ -297,6 +340,7 @@ export function VideoPreview({ videoFile, crop, onConfirm, onBack }) {
   const [enlarged, setEnlarged] = useState(null);
   const [ropeKeyframes, setRopeKeyframes] = useState([]);
   const [raceStartTime, setRaceStartTime] = useState(null);
+  const [laneWidth, setLaneWidth] = useState(DEFAULT_LANE_WIDTH);
   const [page, setPage]         = useState("ropes");
 
   useEffect(() => {
@@ -327,9 +371,10 @@ export function VideoPreview({ videoFile, crop, onConfirm, onBack }) {
       <RopeKeyframesStep
         videoFile={videoFile}
         initialSeed={initialSeed}
-        onConfirm={(ropeKeyframes, raceStartTime) => {
+        onConfirm={(ropeKeyframes, raceStartTime, laneWidth) => {
           setRopeKeyframes(ropeKeyframes);
           setRaceStartTime(raceStartTime);
+          setLaneWidth(laneWidth);
           setPage("swimmer");
         }}
         onBack={onBack}
@@ -473,6 +518,7 @@ export function VideoPreview({ videoFile, crop, onConfirm, onBack }) {
             time:          frame?.time,
             ropeKeyframes,
             raceStartTime,
+            laneWidth,
           });
         }}>
           {selected ? "Confirmed -- Start Processing" : "Skip -- Start Processing"}

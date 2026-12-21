@@ -75,7 +75,7 @@ export default function App() {
   };
 
   // -- Preview confirmed: start processing, stream frames to review ----------
-  const handlePreviewConfirm = async ({ landmarks, bb, time, ropeKeyframes, raceStartTime }) => {
+  const handlePreviewConfirm = async ({ landmarks, bb, time, ropeKeyframes, raceStartTime, laneWidth }) => {
     setPreviewTimes(ropeKeyframes?.map(k => k.time) || []);
     setProcessedFrames([]);  // clear previous
     setProcessProgress(null);
@@ -93,7 +93,7 @@ export default function App() {
             setProcessedFrames(prev => [...prev, newFrame]);
           }
         },
-        landmarks, bb, ropeKeyframes, raceStartTime
+        landmarks, bb, ropeKeyframes, raceStartTime, laneWidth
       );
       setProcessProgress(null); // done
     } catch (e) {
@@ -127,6 +127,7 @@ export default function App() {
       timestamp: f.timestamp,
       tracked:   f.tracked,
       angles:    f.angles || [],
+      pool:      f.pool || null,
     }));
     const session = {
       stroke, score: result.overallScore, note,
