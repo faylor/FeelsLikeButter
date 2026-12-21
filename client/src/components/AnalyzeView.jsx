@@ -6,6 +6,7 @@ import { LaneSelector } from "./LaneSelector.jsx";
 import { TechniqueExample } from "./TechniqueExample.jsx";
 import { FrameReview } from "./FrameReview.jsx";
 import { VideoPreview } from "./VideoPreview.jsx";
+import { KinematicsPanel } from "./KinematicsPanel.jsx";
 
 // --- Processing screen --------------------------------------------------------
 function ProcessingScreen({ progress, ropeCount }) {
@@ -75,7 +76,7 @@ function AnalyzingScreen({ frameCount }) {
 }
 
 // --- Result panel -------------------------------------------------------------
-function ResultPanel({ result, stroke, note, onNoteChange, onSave, frames }) {
+function ResultPanel({ result, stroke, note, onNoteChange, onSave, frames, kinematics }) {
   const sc = T.strokes[stroke];
   const [exampleItem, setExampleItem] = useState(null);
 
@@ -117,6 +118,8 @@ function ResultPanel({ result, stroke, note, onNoteChange, onSave, frames }) {
       </div>
 
       <Rule style={{ marginBottom: 20 }} />
+
+      <KinematicsPanel kinematics={kinematics} accent={sc.accent} />
 
       {/* Technique breakdown */}
       <Label style={{ marginBottom: 16 }}>Technique breakdown</Label>
@@ -226,7 +229,7 @@ function UploadStep({ stroke, videoFile, error, onStrokeChange, onFileChange, on
 }
 
 // --- AnalyzeView --------------------------------------------------------------
-export function AnalyzeView({ stroke, setStroke, videoFile, setVideoFile, step, setStep, result, error, note, setNote, processProgress, processedFrames, approvedFrames, crop, privacyZones, onLaneConfirm, onPrivacyConfirm, onPreviewConfirm, onReviewConfirm, onReviewBack, onSave, profile, pbs }) {
+export function AnalyzeView({ stroke, setStroke, videoFile, setVideoFile, step, setStep, result, error, note, setNote, processProgress, processedFrames, approvedFrames, kinematics, crop, privacyZones, onLaneConfirm, onPrivacyConfirm, onPreviewConfirm, onReviewConfirm, onReviewBack, onSave, profile, pbs }) {
   const sc = T.strokes[stroke];
 
   if (step === "select") {
@@ -291,7 +294,7 @@ export function AnalyzeView({ stroke, setStroke, videoFile, setVideoFile, step, 
             </div>
           )}
           <div style={{ padding: "0 24px" }}>
-            <ResultPanel result={result} stroke={stroke} note={note} onNoteChange={setNote} onSave={onSave} frames={approvedFrames} />
+            <ResultPanel result={result} stroke={stroke} note={note} onNoteChange={setNote} onSave={onSave} frames={approvedFrames} kinematics={kinematics} />
           </div>
         </div>
       )}

@@ -644,6 +644,7 @@ export async function extractTrackedFrames(
         preview:    preview.toDataURL("image/jpeg", 0.82).split(",")[1], // full frame for review
         data:       out.toDataURL("image/jpeg", 0.85).split(",")[1],     // cropped for Claude
         frameIndex: idx, timestamp: t, tracked, angles, pool, hasPose: angles.length > 0, approved: true,
+        box: poseBb ? { x: poseBb.x, y: poseBb.y, w: poseBb.w, h: poseBb.h } : null,
       });
 
     } catch (e) {
