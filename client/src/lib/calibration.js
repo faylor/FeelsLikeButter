@@ -140,6 +140,22 @@ export function interpolateCalibration(keyframes, t, laneWidth = DEFAULT_LANE_WI
     || (alpha < 0.5 ? A.cal : B.cal);
 }
 
+// Re-fit a calibration so its ropes lie on the given image lines (e.g. ropes
+// snapped to this frame's pixels). Each rope's two calibration points slide
+// vertically onto the new line; the pool X they stand for is unchanged.
+export function refitCalibration(cal, upperLine, lowerLine) {
+  if (!cal) return null;
+  const yOn = (L, x) => L.y1 + (L.y2 - L.y1) * x;
+  const imgPts = cal.worldPts.map(w => {
+    const p = applyH(cal.poolToImg, w);
+    if (!p) return null;
+    const L = w.y === 0 ? upperLine : lowerLine;
+    return L ? { x: p.x, y: yOn(L, p.x) } : p;
+  });
+  if (imgPts.some(p => !p)) return cal;
+  return fromPairs(cal.worldPts, imgPts, cal.metric, cal.laneWidth) || cal;
+}
+
 export function imageToPool(cal, p) { return cal ? applyH(cal.imgToPool, p) : null; }
 export function poolToImage(cal, p) { return cal ? applyH(cal.poolToImg, p) : null; }
 

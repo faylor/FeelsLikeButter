@@ -1,6 +1,7 @@
 import {
-  interpolateCalibration, laneLineInImage, isInLane, imageToPool, DEFAULT_LANE_WIDTH,
+  interpolateCalibration, laneLineInImage, isInLane, imageToPool, refitCalibration, DEFAULT_LANE_WIDTH,
 } from "./calibration.js";
+import { floatMask, snapRope } from "./ropeDetect.js";
 
 // How far outside the ropes (metres) the black-out mask starts, so arms that
 // reach over a rope are not cut off before pose detection.
@@ -181,6 +182,7 @@ export async function extractTrackedFrames(
 
   const frames = [];
   let lastPool = null; // last tracked metric pool position { t, x }, for speed
+  let lastSnap = { upper: null, lower: null, t: null }; // ropes snapped on the previous frame
 
   // Reuse a single capture canvas -- avoids GC pressure
   const cap = document.createElement("canvas");
@@ -209,10 +211,30 @@ export async function extractTrackedFrames(
       // 3. Interpolate rope positions from user keyframes
       // Pool calibration (perspective-correct lanes) when ropes were dragged
       // as two-point drags; otherwise fall back to the drawn lines.
-      const cal = ropeKeyframes ? interpolateCalibration(ropeKeyframes, t, laneWidth, raceStartTime) : null;
-      const activeRopes = cal
+      let cal = ropeKeyframes ? interpolateCalibration(ropeKeyframes, t, laneWidth, raceStartTime) : null;
+      let activeRopes = cal
         ? { upper: laneLineInImage(cal, 0), lower: laneLineInImage(cal, laneWidth) }
         : ropeKeyframes ? interpolateRopes(ropeKeyframes, t, raceStartTime) : { upper: null, lower: null };
+
+      // 3b. Snap each rope to this frame's float-coloured pixels. Keyframes are
+      // seconds apart and a handheld camera pans and zooms in between, so the
+      // interpolated ropes can be half a lane off; snapping fixes that. The
+      // previous frame's snapped rope is the better guess when there is one.
+      if (activeRopes.upper || activeRopes.lower) {
+        const mask = floatMask(capCtx.getImageData(0, 0, OUT_W, OUT_H).data, OUT_W, OUT_H);
+        const recent = lastSnap.t !== null && t - lastSnap.t <= 1.0;
+        const snapped = {};
+        for (const k of ["upper", "lower"]) {
+          const guess = (recent && lastSnap[k]) || activeRopes[k];
+          const hit = guess ? snapRope(mask, OUT_W, OUT_H, guess, { window: recent && lastSnap[k] ? 0.1 : 0.18 }) : null;
+          snapped[k] = hit ? hit.rope : null;
+        }
+        lastSnap = { ...snapped, t };
+        if (snapped.upper || snapped.lower) {
+          activeRopes = { upper: snapped.upper || activeRopes.upper, lower: snapped.lower || activeRopes.lower };
+          if (cal) cal = refitCalibration(cal, activeRopes.upper, activeRopes.lower);
+        }
+      }
       const maskRopes = cal
         ? { upper: laneLineInImage(cal, -MASK_MARGIN_M), lower: laneLineInImage(cal, laneWidth + MASK_MARGIN_M) }
         : activeRopes;

@@ -86,3 +86,13 @@ test("frames before race start use the race-start keyframe", () => {
 test("keyframes with only one rope are ignored", () => {
   assert.equal(interpolateCalibration([{ time: 0, upper: { p1: { x: 0, y: 0 }, p2: { x: 1, y: 0 } } }], 0), null);
 });
+
+test("refit moves the lane onto snapped rope lines", async () => {
+  const { refitCalibration } = await import("./calibration.js");
+  const cal = keyframeCalibration(keyframe(CAMERA, 5, 15, 2.5), 2.5);
+  const up = laneLineInImage(cal, 0), lo = laneLineInImage(cal, 2.5);
+  const shift = L => ({ ...L, y1: L.y1 + 0.05, y2: L.y2 + 0.05 });
+  const re = refitCalibration(cal, shift(up), shift(lo));
+  const nu = laneLineInImage(re, 0);
+  close(nu.y1, up.y1 + 0.05, 1e-6); close(nu.y2, up.y2 + 0.05, 1e-6);
+});
