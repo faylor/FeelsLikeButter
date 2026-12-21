@@ -97,7 +97,17 @@ function SwimmerFrame({ frame, number, kind }) {
 
 export function TechniqueExample({ item, stroke, accent, onClose, frames = [] }) {
   // Frames Claude picked for this item (1-based numbers of the analysed frames)
-  const pickFrame = n => (Number.isInteger(n) && frames[n - 1]?.data) ? { frame: frames[n - 1], number: n } : null;
+  // Only frames with a measured skeleton are shown; if Claude picked one
+  // without, use the nearest frame (within 2) that has one.
+  const hasPose = f => f?.data && f.angles?.length > 0;
+  const pickFrame = n => {
+    if (!Number.isInteger(n)) return null;
+    for (const d of [0, -1, 1, -2, 2]) {
+      const k = n + d;
+      if (hasPose(frames[k - 1])) return { frame: frames[k - 1], number: k };
+    }
+    return null;
+  };
   const issueFrame = pickFrame(item.exampleFrames?.issue);
   const goodFrame  = pickFrame(item.exampleFrames?.good);
   const [example, setExample] = useState(null);

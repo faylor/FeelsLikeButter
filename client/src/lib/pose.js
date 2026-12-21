@@ -65,15 +65,19 @@ function getAngles(stroke, lm) {
   const add = (label, a, b, c) => {
     const pa = lm[a], pb = lm[b], pc = lm[c];
     if (!pa || !pb || !pc) return;
-    if ((pa.visibility||0) < 0.35 || (pb.visibility||0) < 0.35 || (pc.visibility||0) < 0.35) return;
+    if ((pa.visibility||0) < 0.5 || (pb.visibility||0) < 0.5 || (pc.visibility||0) < 0.5) return;
     const deg = angleBetween(pa, pb, pc);
     if (deg !== null) angles.push({ label, deg, x: pb.x, y: pb.y });
   };
 
-  const ls = lm[LM.L_SHOULDER], rs = lm[LM.R_SHOULDER];
-  if (ls && rs && (ls.visibility||0) > 0.4 && (rs.visibility||0) > 0.4) {
-    const deg = Math.abs(Math.round(Math.atan2(ls.y - rs.y, ls.x - rs.x) * 180 / Math.PI));
-    angles.push({ label: "body", deg, x: (ls.x + rs.x) / 2, y: Math.min(ls.y, rs.y) - 0.07 });
+  // Body line: hip-to-shoulder against the horizontal (hip drop). The old
+  // "body" angle used the shoulder line, which from the side is meaningless.
+  const ls = lm[LM.L_SHOULDER], rs = lm[LM.R_SHOULDER], lh0 = lm[LM.L_HIP], rh0 = lm[LM.R_HIP];
+  if ([ls, rs, lh0, rh0].every(l => l && (l.visibility||0) > 0.5)) {
+    const sx = (ls.x + rs.x) / 2, sy = (ls.y + rs.y) / 2, hx = (lh0.x + rh0.x) / 2, hy = (lh0.y + rh0.y) / 2;
+    // aspect 16:9 so the angle matches what you see
+    const deg = Math.round(Math.abs(Math.atan2(hy - sy, Math.abs(sx - hx) * 16 / 9)) * 180 / Math.PI);
+    angles.push({ label: "body-line", deg, x: (sx + hx) / 2, y: (sy + hy) / 2 });
   }
 
   if (stroke === "Freestyle" || stroke === "Backstroke") {
@@ -81,11 +85,7 @@ function getAngles(stroke, lm) {
     add("R-elbow",    LM.R_SHOULDER, LM.R_ELBOW,    LM.R_WRIST);
     add("L-shoulder", LM.L_ELBOW,    LM.L_SHOULDER, LM.L_HIP);
     add("R-shoulder", LM.R_ELBOW,    LM.R_SHOULDER, LM.R_HIP);
-    const lh = lm[LM.L_HIP], rh = lm[LM.R_HIP];
-    if (lh && rh && (lh.visibility||0) > 0.4 && (rh.visibility||0) > 0.4) {
-      const deg = Math.abs(Math.round(Math.atan2(lh.y - rh.y, lh.x - rh.x) * 180 / Math.PI));
-      angles.push({ label: "hip-rot", deg, x: (lh.x + rh.x) / 2, y: lh.y });
-    }
+    // (hip rotation can't be measured from a side view -- not shown)
   }
   if (stroke === "Breaststroke") {
     add("L-elbow", LM.L_SHOULDER, LM.L_ELBOW, LM.L_WRIST);
@@ -126,19 +126,20 @@ export function drawPoseOverlay(ctx, landmarks, W, H, stroke) {
   });
 
   const angles = getAngles(stroke, landmarks);
-  ctx.font = "bold 12px sans-serif";
-  angles.forEach(({ label, deg, x, y }) => {
-    const px = x * W;
-    const py = Math.max(16, Math.min(H - 8, y * H - 18));
-    const text = `${label} ${deg}`;
-    const tw = ctx.measureText(text).width;
-    ctx.fillStyle = "#E63946";
-    ctx.fillRect(px - tw/2 - 5, py - 13, tw + 10, 17);
-    ctx.fillStyle = "#FFFFFF";
-    ctx.textAlign = "center";
-    ctx.fillText(text, px, py);
-    ctx.textAlign = "left";
-  });
+
+  // Mark each measured joint with a small ring, and list the angles in a
+  // legend in the top-left corner -- labels at the joints overlapped.
+  ctx.strokeStyle = "#E63946"; ctx.lineWidth = 2;
+  angles.forEach(({ x, y }) => { ctx.beginPath(); ctx.arc(x * W, y * H, 8, 0, Math.PI * 2); ctx.stroke(); });
+  if (angles.length) {
+    ctx.font = "bold 12px sans-serif";
+    const rows = angles.map(a => `${a.label}  ${a.deg}°`);
+    const bw = Math.max(...rows.map(r => ctx.measureText(r).width)) + 16;
+    ctx.fillStyle = "rgba(0,0,0,0.6)";
+    ctx.fillRect(6, 6, bw, rows.length * 17 + 8);
+    ctx.fillStyle = "#FFFFFF"; ctx.textAlign = "left";
+    rows.forEach((r, k) => ctx.fillText(r, 14, 22 + k * 17));
+  }
 
   return angles;
 }
