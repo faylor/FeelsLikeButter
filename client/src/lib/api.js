@@ -1,13 +1,13 @@
 // Calls our Express proxy at /api/messages -- API key stays server-side
 // frames: [{ data, timestamp, angles }] (plain base64 strings also accepted)
-export async function analyzeWithClaude(frames, stroke, checklist) {
+export async function analyzeWithClaude(frames, stroke, checklist, kinematicsText = null) {
   const fr = frames.map(f => typeof f === "string" ? { data: f } : f);
   const frameLabel = (f, i) => {
     const t = Number.isFinite(f.timestamp) ? ` at ${f.timestamp.toFixed(1)}s` : "";
     const a = f.angles?.length
       ? ` -- measured 2D angles: ${f.angles.map(x => `${x.label} ${x.deg}deg`).join(", ")}`
       : "";
-    return `Frame ${i + 1}${t}${a}`;
+    return `Frame ${i + 1}${f.label ? ` (${f.label})` : ""}${t}${a}`;
   };
   const prompt = `You are an expert competitive swimming coach assessing a club-level swimmer's ${stroke} technique from poolside footage. Faces may be obscured for privacy -- focus on body mechanics only.
 
@@ -24,7 +24,10 @@ Do NOT cluster scores around 50 -- if something is genuinely good, score it 80+.
 Each frame is labelled "Frame N" before its image. Where a skeleton is drawn, the measured joint angles are listed in the label; they are 2D angles in the image plane, so treat them as approximate.
 For exampleFrames, only choose frames whose label lists measured angles (they have a skeleton drawn). Use null if no such frame shows it.
 
-Analyze these ${fr.length} frames for each checklist item:
+${kinematicsText ? `Measured stroke kinematics (from continuous video, more reliable than any single frame -- use these numbers in your feedback where relevant):
+${kinematicsText}
+
+` : ""}Analyze these ${fr.length} frames for each checklist item:
 ${checklist.map((c, i) => `${i + 1}. ${c}`).join("\n")}
 
 Return ONLY a valid JSON object with no surrounding text, no markdown, no code fences:

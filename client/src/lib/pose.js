@@ -261,3 +261,30 @@ export async function detectSwimmers(canvas) {
   console.log(`[pose] ${out.length} swimmer(s) detected`);
   return out;
 }
+
+// --- Video-mode pose for continuous frames -------------------------------------
+// In VIDEO mode MediaPipe tracks the pose from one frame to the next, which
+// is steadier than detecting it from scratch on every frame. A separate
+// instance, because one landmarker can't switch modes.
+let videoDetector = null;
+
+export async function createVideoPoseDetector() {
+  await initPoseDetector(); // loads the WASM
+  if (videoDetector) { try { videoDetector.close(); } catch {} }
+  const vision = await FilesetResolver.forVisionTasks(WASM_PATH);
+  videoDetector = await PoseLandmarker.createFromOptions(vision, {
+    baseOptions: { modelAssetPath: MODEL_URL, delegate: "GPU" },
+    runningMode: "VIDEO",
+    numPoses: 1,
+    minPoseDetectionConfidence: 0.3,
+    minPosePresenceConfidence: 0.3,
+    minTrackingConfidence: 0.3,
+  });
+  return videoDetector;
+}
+
+// image: canvas; timestampMs must increase from call to call
+export function detectPoseVideo(image, timestampMs) {
+  if (!videoDetector) return null;
+  return videoDetector.detectForVideo(image, timestampMs)?.landmarks?.[0] || null;
+}

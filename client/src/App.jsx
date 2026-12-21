@@ -1,8 +1,9 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { T } from "./tokens.js";
 import { STROKE_CHECKLISTS } from "./constants/strokes.js";
 import { loadSessions, saveSession, loadProfile, saveProfile, loadPbs, savePbs } from "./lib/storage.js";
 import { extractTrackedFrames } from "./lib/video.js";
+import { extractKinematics } from "./lib/captureKinematics.js";
 import { analyzeWithClaude } from "./lib/api.js";
 import { supabase } from "./lib/supabase.js";
 import { Auth }          from "./components/Auth.jsx";
@@ -60,6 +61,8 @@ export default function App() {
   const [frameCount, setFrameCount] = useState(30);
   const [processedFrames, setProcessedFrames] = useState([]); // all tracked frames
   const [approvedFrames, setApprovedFrames]   = useState([]); // user-approved subset
+  const [kinematics, setKinematics] = useState(null);           // stroke-cycle measurements
+  const kinematicsRef = useRef(null);                             // promise while measuring
 
   const accentColor = T.strokes[stroke].accent;
 
@@ -79,11 +82,13 @@ export default function App() {
     setPreviewTimes(ropeKeyframes?.map(k => k.time) || []);
     setProcessedFrames([]);  // clear previous
     setProcessProgress(null);
+    setKinematics(null);
+    kinematicsRef.current = null;
     setError(null);
     setStep("review");  // go straight to review -- frames stream in
 
     try {
-      await extractTrackedFrames(
+      const tracked = await extractTrackedFrames(
         videoFile, crop, privacyZones,
         0.25, stroke,  // 4 frames/sec -- smaller motion per step, better flow tracking
         // Progress callback -- also delivers each frame as it completes
@@ -95,6 +100,13 @@ export default function App() {
         },
         landmarks, bb, ropeKeyframes, raceStartTime, laneWidth
       );
+      // Second pass: every frame over a few stroke cycles at full resolution,
+      // pieced together into one composite cycle
+      kinematicsRef.current = extractKinematics(videoFile, tracked, stroke,
+        (done, total, phase) => setProcessProgress({ done, total, phase }))
+        .catch(e => ({ reason: e.message }));
+      const kin = await kinematicsRef.current;
+      setKinematics(kin);
       setProcessProgress(null); // done
     } catch (e) {
       setError(`Processing failed -- ${e.message}`);
@@ -104,11 +116,16 @@ export default function App() {
 
   // -- User approves frames: send to Claude ---------------------------------
   const handleReviewConfirm = async (approved) => {
-    setApprovedFrames(approved);
     setStep("analyzing");
     setError(null);
     try {
-      const r = await analyzeWithClaude(approved, stroke, STROKE_CHECKLISTS[stroke]);
+      // Wait for the stroke-cycle measurements if they're still running
+      const kin = kinematics || (kinematicsRef.current ? await kinematicsRef.current : null);
+      // Phase frames (entry, catch...) go after the user's frames, so the
+      // coach can pick them as examples too
+      const all = [...approved, ...(kin?.phaseFrames || [])];
+      setApprovedFrames(all);
+      const r = await analyzeWithClaude(all, stroke, STROKE_CHECKLISTS[stroke], kin?.summary);
       setResult(r);
       setStep("result");
     } catch (e) {
@@ -235,6 +252,7 @@ export default function App() {
           processProgress={processProgress}
           processedFrames={processedFrames}
           approvedFrames={approvedFrames}
+          kinematics={kinematics}
           crop={crop}
           privacyZones={privacyZones}
           onLaneConfirm={handleLaneConfirm}
