@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { T } from "../tokens.js";
 import { Rule, Label, Btn } from "./ui.jsx";
 import { extractPreviewFrames, extractRopeKeyframes } from "../lib/video.js";
-import { keyframeCalibration, interpolateCalibration, isInLane, DEFAULT_LANE_WIDTH } from "../lib/calibration.js";
+import { keyframeCalibration, DEFAULT_LANE_WIDTH } from "../lib/calibration.js";
 
 const BOX_COLORS = ["#E63946", "#2196F3", "#FF9800", "#9C27B0"];
 
@@ -343,34 +343,33 @@ export function VideoPreview({ videoFile, crop, onConfirm, onBack }) {
   const [laneWidth, setLaneWidth] = useState(DEFAULT_LANE_WIDTH);
   const [page, setPage]         = useState("ropes");
 
+  // Reset to the ropes step for a new video
   useEffect(() => {
     if (!videoFile) return;
-    setLoading(true); setError(null); setSelected(null); setPage("ropes");
-    extractPreviewFrames(videoFile)
-      .then(f => {
-        setFrames(f); setLoading(false);
-        const all = f.flatMap((fr, fi) => fr.poses.map(p => ({ fi, pi: p.idx })));
-        if (all.length === 1) setSelected({ frameIdx: all[0].fi, poseIdx: all[0].pi });
-      })
-      .catch(e => { setError(e.message); setLoading(false); });
+    setFrames([]); setSelected(null); setError(null); setPage("ropes");
   }, [videoFile]);
 
-  // Once the lane is drawn, pick the swimmer automatically: the most
-  // confident person whose box centre is inside the lane.
+  // Find the swimmer once the lane is known: each frame gets at most one
+  // box, the swimmer in that lane, so there is nothing confusing to pick from.
+  const lane = { ropeKeyframes, laneWidth, raceStartTime };
+  const loadFrames = () => {
+    setLoading(true); setError(null); setSelected(null); setFrames([]);
+    extractPreviewFrames(videoFile, ropeKeyframes.length ? lane : null)
+      .then(f => {
+        setFrames(f); setLoading(false);
+        // Auto-pick the most confident in-lane box (prefer one with a pose)
+        let best = null;
+        f.forEach((fr, fi) => fr.poses.forEach(p => {
+          const score = p.bb.confidence + (p.landmarks ? 0.2 : 0);
+          if (!best || score > best.score) best = { score, frameIdx: fi, poseIdx: p.idx };
+        }));
+        if (best) setSelected({ frameIdx: best.frameIdx, poseIdx: best.poseIdx });
+      })
+      .catch(e => { setError(e.message); setLoading(false); });
+  };
   useEffect(() => {
-    if (page !== "swimmer" || selected || !frames.length || !ropeKeyframes.length) return;
-    let best = null;
-    frames.forEach((fr, fi) => {
-      const cal = interpolateCalibration(ropeKeyframes, fr.time, laneWidth, raceStartTime);
-      if (!cal) return;
-      fr.poses.forEach(p => {
-        if (!isInLane(cal, { x: p.bb.cx, y: p.bb.cy }, 0.3)) return;
-        const score = p.bb.confidence + (p.landmarks ? 0.2 : 0);
-        if (!best || score > best.score) best = { score, frameIdx: fi, poseIdx: p.idx };
-      });
-    });
-    if (best) setSelected({ frameIdx: best.frameIdx, poseIdx: best.poseIdx });
-  }, [page, frames, ropeKeyframes, laneWidth, raceStartTime]);
+    if (page === "swimmer" && videoFile) loadFrames();
+  }, [page, videoFile, ropeKeyframes, laneWidth, raceStartTime]);
 
   const handleSelect    = (fi, pi) =>
     setSelected(prev => prev?.frameIdx === fi && prev?.poseIdx === pi ? null : { frameIdx: fi, poseIdx: pi });
@@ -435,13 +434,11 @@ export function VideoPreview({ videoFile, crop, onConfirm, onBack }) {
       {!error && frames.length > 0 && totalPoses === 0 && (
         <div style={{ margin: "0 24px 16px", padding: "12px 14px", background: "#FFF5EB", borderLeft: `3px solid #C4610A` }}>
           <div style={{ fontFamily: "'Helvetica Neue',Helvetica,Arial,sans-serif", fontSize: 12, color: "#C4610A", marginBottom: 8 }}>
-            No people detected. The pose detector may still be loading.
+            No swimmer found in your lane. Check the ropes on the previous step, or retry.
           </div>
           <button onClick={() => {
             setLoading(true); setFrames([]);
-            extractPreviewFrames(videoFile)
-              .then(f => { setFrames(f); setLoading(false); })
-              .catch(e => { setError(e.message); setLoading(false); });
+            loadFrames();
           }} style={{ background: "#C4610A", border: "none", color: "#fff", padding: "7px 16px", fontSize: 11, cursor: "pointer", fontFamily: "'Helvetica Neue',Helvetica,Arial,sans-serif" }}>
             Retry Detection
           </button>
@@ -461,7 +458,9 @@ export function VideoPreview({ videoFile, crop, onConfirm, onBack }) {
         {frames.map((frame, fi) => (
           <div key={fi}>
             <div style={{ fontFamily: "'Helvetica Neue',Helvetica,Arial,sans-serif", fontSize: 10, color: T.muted, letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 6 }}>
-              {frame.time.toFixed(1)}s -- {frame.poses.length} person{frame.poses.length !== 1 ? "s" : ""} detected
+              {frame.time.toFixed(1)}s -- {frame.inLane
+                ? (frame.poses.length ? "swimmer found in your lane" : "no swimmer found in your lane")
+                : `${frame.poses.length} person${frame.poses.length !== 1 ? "s" : ""} detected`}
             </div>
             <div style={{ position: "relative" }}>
               <img src={`data:image/jpeg;base64,${frame.data}`} onClick={() => setEnlarged(fi)}
@@ -478,7 +477,7 @@ export function VideoPreview({ videoFile, crop, onConfirm, onBack }) {
                     cursor: "pointer", boxSizing: "border-box",
                   }}>
                     <div style={{ position: "absolute", top: 0, left: 0, background: isSel ? "#007A5E" : pose.color, color: "#fff", padding: "2px 6px", fontSize: 10, fontWeight: 700 }}>
-                      {isSel ? "Your swimmer" : `Person ${pose.idx + 1}`}
+                      {isSel ? "Your swimmer" : frame.inLane ? "Swimmer in your lane" : `Person ${pose.idx + 1}`}
                     </div>
                   </div>
                 );

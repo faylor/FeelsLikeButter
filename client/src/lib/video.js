@@ -2,6 +2,7 @@ import {
   interpolateCalibration, laneLineInImage, isInLane, imageToPool, refitCalibration, DEFAULT_LANE_WIDTH,
 } from "./calibration.js";
 import { floatMask, snapRope } from "./ropeDetect.js";
+import { laneSwimmerBox } from "./laneSwimmer.js";
 
 // How far outside the ropes (metres) the black-out mask starts, so arms that
 // reach over a rope are not cut off before pose detection.
@@ -321,7 +322,17 @@ export async function extractTrackedFrames(
           const poses = await poseModule.detectSwimmers(cap);
 
           let chosenMatch = null;
-          if (poses.length > 0) {
+          const laneKnown = !isDivePhase && activeRopes.upper && activeRopes.lower;
+          if (laneKnown) {
+            // One lane, one swimmer: merge every in-lane detection (heads,
+            // arms) into one box spanning the lane; colour fallback if none.
+            const inLane = bb => cal
+              ? isInLane(cal, { x: bb.cx, y: bb.cy }, LANE_MARGIN_M)
+              : bb.cy >= laneMinY && bb.cy <= laneMaxY;
+            const lb = laneSwimmerBox(poses, activeRopes.upper, activeRopes.lower, inLane,
+              capCtx.getImageData(0, 0, OUT_W, OUT_H).data, OUT_W, OUT_H);
+            if (lb) chosenMatch = { landmarks: lb.landmarks, bb: lb.bb };
+          } else if (poses.length > 0) {
             const prevBb   = { cx: smoothCx, cy: smoothCy, w: targetW, h: targetH };
             const dt       = prevTime !== null ? Math.max(0.05, t - prevTime) : 0.5;
             // Max plausible displacement per second (swimmer + camera pan)
@@ -357,7 +368,7 @@ export async function extractTrackedFrames(
             });
           }
 
-          if (chosenMatch && chosenMatch.bb.confidence >= 0.15) {
+          if (chosenMatch && chosenMatch.bb.confidence >= 0.1) {
             const bb = chosenMatch.bb;
 
             // Update velocity estimate
@@ -842,7 +853,9 @@ export async function extractFramesAtTimes(videoFile, timestamps, redactZones = 
 // Samples from first 5 seconds, runs pose detection, draws numbered boxes
 // Returns [{data, time, poses: [{bb, color, idx}]}]
 // --- Quick 5-frame preview with pose bounding boxes for swimmer selection ----
-export async function extractPreviewFrames(videoFile) {
+// lane (optional): { ropeKeyframes, laneWidth, raceStartTime }. With it, only
+// the swimmer in that lane is returned per frame, as one box rope to rope.
+export async function extractPreviewFrames(videoFile, lane = null) {
   const OUT_W = 640, OUT_H = 360;
   const BOX_COLORS = ["#E63946", "#2196F3", "#FF9800", "#9C27B0"];
 
@@ -894,37 +907,51 @@ export async function extractPreviewFrames(videoFile) {
     canvas.width = OUT_W; canvas.height = OUT_H;
     canvas.getContext("2d").drawImage(video, 0, 0, OUT_W, OUT_H);
 
-    let detectedPoses = [];
-    if (poseReady && poseModule) {
-      try {
-        const swimmers = await poseModule.detectSwimmers(canvas);
-        detectedPoses = swimmers
-          .filter(p => p.bb && p.bb.confidence >= 0.15)
-          .slice(0, 4)
-          .map((p, i) => ({ ...p, idx: i }));
-      } catch (e) { console.warn("[preview] detect error:", e.message); }
-    }
-
-    // Draw bounding boxes on frame
     const ctx = canvas.getContext("2d");
-    const BOX_COLS = BOX_COLORS;
-    detectedPoses.forEach(({ bb, idx }) => {
-      const col = BOX_COLS[idx % BOX_COLS.length];
-      const x = bb.x * OUT_W, y = bb.y * OUT_H, w = bb.w * OUT_W, h = bb.h * OUT_H;
-      ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.strokeRect(x, y, w, h);
-      const label = `Person ${idx + 1}`;
-      ctx.font = "bold 13px sans-serif";
-      const tw = ctx.measureText(label).width;
-      ctx.fillStyle = col; ctx.fillRect(x, y - 22, tw + 12, 22);
-      ctx.fillStyle = "#fff"; ctx.fillText(label, x + 6, y - 6);
-    });
+    const pixels = ctx.getImageData(0, 0, OUT_W, OUT_H).data;
 
-    if (detectedPoses.length === 0) {
-      ctx.fillStyle = "rgba(0,0,0,0.55)"; ctx.fillRect(0, OUT_H/2 - 18, OUT_W, 36);
-      ctx.fillStyle = "#fff"; ctx.font = "13px sans-serif"; ctx.textAlign = "center";
-      ctx.fillText(poseReady ? "No person detected" : "Pose detector loading...", OUT_W/2, OUT_H/2 + 5);
-      ctx.textAlign = "left";
+    // Lane ropes at this time, snapped to the floats in this frame
+    let ropes = null, cal = null;
+    if (lane?.ropeKeyframes?.length) {
+      cal = interpolateCalibration(lane.ropeKeyframes, t, lane.laneWidth, lane.raceStartTime);
+      ropes = cal
+        ? { upper: laneLineInImage(cal, 0), lower: laneLineInImage(cal, lane.laneWidth) }
+        : interpolateRopes(lane.ropeKeyframes, t, lane.raceStartTime);
+      const mask = floatMask(pixels, OUT_W, OUT_H);
+      for (const k of ["upper", "lower"]) {
+        const hit = ropes[k] ? snapRope(mask, OUT_W, OUT_H, ropes[k], { window: 0.18 }) : null;
+        if (hit) ropes[k] = hit.rope;
+      }
+      if (cal) cal = refitCalibration(cal, ropes.upper, ropes.lower);
     }
+
+    let detectedPoses = [];
+    let swimmers = [];
+    if (poseReady && poseModule) {
+      try { swimmers = await poseModule.detectSwimmers(canvas); }
+      catch (e) { console.warn("[preview] detect error:", e.message); }
+    }
+    if (ropes?.upper && ropes?.lower) {
+      // One lane, one swimmer: merge in-lane detections into one box
+      const yAt = (L, x) => L.y1 + (L.y2 - L.y1) * x;
+      const inLane = bb => cal
+        ? isInLane(cal, { x: bb.cx, y: bb.cy }, LANE_MARGIN_M)
+        : bb.cy >= yAt(ropes.upper, bb.cx) && bb.cy <= yAt(ropes.lower, bb.cx);
+      const lb = laneSwimmerBox(swimmers, ropes.upper, ropes.lower, inLane, pixels, OUT_W, OUT_H);
+      if (lb) detectedPoses = [{ ...lb, idx: 0 }];
+      // Show the lane, thin, so the box makes sense
+      [[ropes.upper, "#FFD600"], [ropes.lower, "#00E5FF"]].forEach(([L, col]) => {
+        ctx.strokeStyle = col; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(0, L.y1 * OUT_H); ctx.lineTo(OUT_W, L.y2 * OUT_H); ctx.stroke();
+      });
+    } else {
+      detectedPoses = swimmers
+        .filter(p => p.bb && p.bb.confidence >= 0.15)
+        .slice(0, 4)
+        .map((p, i) => ({ ...p, idx: i }));
+    }
+    // Boxes and labels are drawn by the picker on top of the image, not
+    // baked into it (baking them as well gave every box two labels).
 
     ctx.fillStyle = "rgba(0,0,0,0.6)"; ctx.fillRect(0, OUT_H - 22, 70, 22);
     ctx.fillStyle = "#fff"; ctx.font = "10px sans-serif";
@@ -933,9 +960,10 @@ export async function extractPreviewFrames(videoFile) {
     results.push({
       data:  canvas.toDataURL("image/jpeg", 0.85).split(",")[1],
       time:  t,
+      inLane: !!ropes,
       poses: detectedPoses.map(p => ({
         bb: p.bb, idx: p.idx,
-        color: BOX_COLS[p.idx % BOX_COLS.length],
+        color: BOX_COLORS[p.idx % BOX_COLORS.length],
         landmarks: p.landmarks,
       })),
     });
