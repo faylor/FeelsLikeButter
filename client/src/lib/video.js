@@ -298,7 +298,10 @@ export async function extractTrackedFrames(
       let landmarks = null;
       let poseBb    = null;
 
-      const isDivePhase = t < 5.0;
+      // Dive phase (no lane constraint yet) only when the user marked the
+      // race start -- a clip filmed mid-race has no dive, and treating its
+      // first 5 s as one switched lane filtering off.
+      const isDivePhase = raceStartTime !== null && t < raceStartTime + 2.5;
 
       // After masking, pose detection should only find the swimmer
       // Keep loose bounds as a backup filter
@@ -315,7 +318,7 @@ export async function extractTrackedFrames(
 
       if (poseReady && poseModule) {
         try {
-          const poses = await poseModule.detectPoses(cap);
+          const poses = await poseModule.detectSwimmers(cap);
 
           let chosenMatch = null;
           if (poses.length > 0) {
@@ -326,9 +329,8 @@ export async function extractTrackedFrames(
             const maxDist  = maxSpeed * dt;
             let bestScore  = -1;
 
-            poses.forEach(lms => {
-              const bb = poseModule.getPoseBoundingBox(lms);
-              if (!bb || bb.confidence < 0.25) return;
+            poses.forEach(({ bb, landmarks: lms }) => {
+              if (!bb || bb.confidence < 0.15) return;
 
               // Lane constraint -- skip poses outside lane ropes (post-dive).
               // With a calibration the test is done in pool metres, so it
@@ -355,7 +357,7 @@ export async function extractTrackedFrames(
             });
           }
 
-          if (chosenMatch && chosenMatch.bb.confidence > 0.25) {
+          if (chosenMatch && chosenMatch.bb.confidence >= 0.15) {
             const bb = chosenMatch.bb;
 
             // Update velocity estimate
@@ -377,7 +379,7 @@ export async function extractTrackedFrames(
             targetW = bb.w; targetH = bb.h;
 
             // Orientation from shoulder line
-            const ls = landmarks[11], rs = landmarks[12];
+            const ls = landmarks?.[11], rs = landmarks?.[12];
             let orientation = "upright";
             if (ls && rs && (ls.visibility||0) > 0.3 && (rs.visibility||0) > 0.3) {
               const angle = Math.abs(Math.atan2(ls.y - rs.y, ls.x - rs.x) * 180 / Math.PI);
@@ -455,8 +457,8 @@ export async function extractTrackedFrames(
 
       // 4c. Swimmer position in the pool (metres when calibrated)
       let pool = null;
-      if (tracked && cal && landmarks) {
-        const lh = landmarks[23], rh = landmarks[24];
+      if (tracked && cal && poseBb) {
+        const lh = landmarks?.[23], rh = landmarks?.[24];
         const hipsOk = lh && rh && (lh.visibility || 0) > 0.3 && (rh.visibility || 0) > 0.3;
         const p = hipsOk ? { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 } : { x: poseBb.cx, y: poseBb.cy };
         const w = imageToPool(cal, p);
@@ -844,11 +846,15 @@ export async function extractPreviewFrames(videoFile) {
   const OUT_W = 640, OUT_H = 360;
   const BOX_COLORS = ["#E63946", "#2196F3", "#FF9800", "#9C27B0"];
 
-  // Load pose in background -- don't block video loading
+  // Load the detectors before the first frame -- loading them in the
+  // background meant early frames were checked before they were ready.
   let poseModule = null, poseReady = false;
-  import("./pose.js")
-    .then(async pm => { poseModule = pm; await pm.initPoseDetector(); poseReady = true; console.log("[preview] pose ready"); })
-    .catch(e => console.warn("[preview] pose unavailable:", e.message));
+  try {
+    poseModule = await import("./pose.js");
+    await poseModule.initPoseDetector();
+    poseReady = true;
+    console.log("[preview] pose ready");
+  } catch (e) { console.warn("[preview] pose unavailable:", e.message); }
 
   // Single video element
   const objUrl = URL.createObjectURL(videoFile);
@@ -891,11 +897,11 @@ export async function extractPreviewFrames(videoFile) {
     let detectedPoses = [];
     if (poseReady && poseModule) {
       try {
-        const poses = await poseModule.detectPoses(canvas);
-        detectedPoses = poses
-          .map((landmarks, i) => ({ landmarks, bb: poseModule.getPoseBoundingBox(landmarks), idx: i }))
-          .filter(p => p.bb && p.bb.confidence > 0.25)
-          .slice(0, 4);
+        const swimmers = await poseModule.detectSwimmers(canvas);
+        detectedPoses = swimmers
+          .filter(p => p.bb && p.bb.confidence >= 0.15)
+          .slice(0, 4)
+          .map((p, i) => ({ ...p, idx: i }));
       } catch (e) { console.warn("[preview] detect error:", e.message); }
     }
 

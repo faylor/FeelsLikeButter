@@ -1,5 +1,14 @@
 // Calls our Express proxy at /api/messages -- API key stays server-side
+// frames: [{ data, timestamp, angles }] (plain base64 strings also accepted)
 export async function analyzeWithClaude(frames, stroke, checklist) {
+  const fr = frames.map(f => typeof f === "string" ? { data: f } : f);
+  const frameLabel = (f, i) => {
+    const t = Number.isFinite(f.timestamp) ? ` at ${f.timestamp.toFixed(1)}s` : "";
+    const a = f.angles?.length
+      ? ` -- measured 2D angles: ${f.angles.map(x => `${x.label} ${x.deg}deg`).join(", ")}`
+      : "";
+    return `Frame ${i + 1}${t}${a}`;
+  };
   const prompt = `You are an expert competitive swimming coach assessing a club-level swimmer's ${stroke} technique from poolside footage. Faces may be obscured for privacy -- focus on body mechanics only.
 
 Scoring scale -- use the FULL range, be discriminating:
@@ -12,25 +21,27 @@ Scoring scale -- use the FULL range, be discriminating:
 Score each item independently against club/county competitive standards.
 Do NOT cluster scores around 50 -- if something is genuinely good, score it 80+. If genuinely poor, score it 30-.
 
-Analyze these ${frames.length} frames for each checklist item:
+Each frame is labelled "Frame N" before its image. Where a skeleton is drawn, the measured joint angles are listed in the label; they are 2D angles in the image plane, so treat them as approximate.
+
+Analyze these ${fr.length} frames for each checklist item:
 ${checklist.map((c, i) => `${i + 1}. ${c}`).join("\n")}
 
 Return ONLY a valid JSON object with no surrounding text, no markdown, no code fences:
-{"overallScore":<0-100>,"summary":"<2-3 sentences including standout strength and main weakness>","items":[{"name":"<item>","score":<0-100>,"status":"<good|warning|needs_work>","feedback":"<1 specific sentence with observable detail>","drill":"<1 drill>"}],"topPriority":"<most important fix>","competitionNote":"<1 sentence on race time impact>"}`;
+{"overallScore":<0-100>,"summary":"<2-3 sentences including standout strength and main weakness>","items":[{"name":"<item>","score":<0-100>,"status":"<good|warning|needs_work>","feedback":"<1 specific sentence with observable detail>","drill":"<1 drill>","exampleFrames":{"issue":<number of the frame that most clearly shows the problem for this item, or null>,"good":<number of the frame where this item is done best, or null>}}],"topPriority":"<most important fix>","competitionNote":"<1 sentence on race time impact>"}`;
 
   const res = await fetch("/api/messages", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       model: "claude-sonnet-4-6",
-      max_tokens: 2048,
+      max_tokens: 3000,
       messages: [{
         role: "user",
         content: [
-          ...frames.map((b64) => ({
-            type: "image",
-            source: { type: "base64", media_type: "image/jpeg", data: b64 },
-          })),
+          ...fr.flatMap((f, i) => [
+            { type: "text", text: frameLabel(f, i) },
+            { type: "image", source: { type: "base64", media_type: "image/jpeg", data: f.data } },
+          ]),
           { type: "text", text: prompt },
         ],
       }],

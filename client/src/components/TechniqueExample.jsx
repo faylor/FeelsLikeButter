@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { T } from "../tokens.js";
 import { Label, Rule } from "./ui.jsx";
 
@@ -44,7 +44,44 @@ SVG guidelines:
 }
 
 // --- Modal overlay ------------------------------------------------------------
-export function TechniqueExample({ item, stroke, accent, onClose }) {
+// --- One of the swimmer's own frames, with the skeleton and angles drawn -----
+const FONT = "'Helvetica Neue',Helvetica,Arial,sans-serif";
+
+function SwimmerFrame({ frame, number, kind }) {
+  const good = kind === "good";
+  const col = good ? "#007A5E" : T.red;
+  return (
+    <div style={{ border: `1px solid ${T.rule}`, borderTop: `3px solid ${col}`, marginBottom: 12 }}>
+      <div style={{ padding: "8px 12px", background: good ? "#EBF7F4" : "#FFF0F0", display: "flex", justifyContent: "space-between" }}>
+        <Label style={{ color: col, marginBottom: 0 }}>{good ? "Your best frame" : "Your frame -- the issue"}</Label>
+        <span style={{ fontFamily: FONT, fontSize: 11, color: T.mid }}>
+          Frame {number}{Number.isFinite(frame.timestamp) ? ` . ${frame.timestamp.toFixed(1)}s` : ""}
+        </span>
+      </div>
+      <img src={`data:image/jpeg;base64,${frame.data}`} alt=""
+        style={{ width: "100%", display: "block", background: "#111" }} />
+      {frame.angles?.length > 0 ? (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "8px 12px" }}>
+          {frame.angles.map((a, i) => (
+            <span key={i} style={{ fontFamily: FONT, fontSize: 11, padding: "2px 8px", background: T.offWhite, border: `1px solid ${T.rule}`, color: T.dark }}>
+              {a.label} {a.deg}deg
+            </span>
+          ))}
+        </div>
+      ) : (
+        <div style={{ padding: "8px 12px", fontFamily: FONT, fontSize: 11, color: T.muted }}>
+          No skeleton measured on this frame.
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function TechniqueExample({ item, stroke, accent, onClose, frames = [] }) {
+  // Frames Claude picked for this item (1-based numbers of the analysed frames)
+  const pickFrame = n => (Number.isInteger(n) && frames[n - 1]?.data) ? { frame: frames[n - 1], number: n } : null;
+  const issueFrame = pickFrame(item.exampleFrames?.issue);
+  const goodFrame  = pickFrame(item.exampleFrames?.good);
   const [example, setExample] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError]     = useState(null);
@@ -61,10 +98,8 @@ export function TechniqueExample({ item, stroke, accent, onClose }) {
     setLoading(false);
   };
 
-  // Auto-load on mount
-  useState(() => { load(); }, []);
-  // Use useEffect pattern via inline call on first render
-  if (!loading && !example && !error) load();
+  // Load the reference diagrams once on open
+  useEffect(() => { load(); }, []);
 
   return (
     // -- Overlay --------------------------------------------------------------
@@ -99,6 +134,20 @@ export function TechniqueExample({ item, stroke, accent, onClose }) {
 
         <Rule />
 
+        {/* The swimmer's own frames, skeleton and angles drawn on */}
+        {(issueFrame || goodFrame) && (
+          <div style={{ padding: "20px 24px 0" }}>
+            <Label style={{ marginBottom: 10 }}>From your swim</Label>
+            {issueFrame && <SwimmerFrame {...issueFrame} kind="issue" />}
+            {goodFrame && goodFrame.number !== issueFrame?.number && <SwimmerFrame {...goodFrame} kind="good" />}
+            {!goodFrame && (
+              <div style={{ fontFamily: FONT, fontSize: 11, color: T.muted, marginBottom: 12 }}>
+                No frame in this swim shows this done well yet -- see the reference below.
+              </div>
+            )}
+          </div>
+        )}
+
         {/* States */}
         {loading && (
           <div style={{ padding: "48px 24px", textAlign: "center" }}>
@@ -118,6 +167,7 @@ export function TechniqueExample({ item, stroke, accent, onClose }) {
 
         {example && (
           <div style={{ padding: "24px 24px 0" }}>
+            {(issueFrame || goodFrame) && <Label style={{ marginBottom: 10 }}>Reference</Label>}
 
             {/* Side-by-side diagrams */}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 24 }}>
