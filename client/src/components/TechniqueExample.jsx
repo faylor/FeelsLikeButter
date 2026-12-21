@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { T } from "../tokens.js";
 import { Label, Rule } from "./ui.jsx";
+import { SwimmerFigure } from "./SwimmerFigure.jsx";
 
 // --- Claude call -- returns structured comparison JSON -------------------------
 async function fetchExample(stroke, itemName, feedback) {
@@ -17,24 +18,41 @@ Return ONLY valid JSON in this exact structure -- no markdown, no preamble:
   "correctTitle": "<short label for the correct position, e.g. 'Head neutral'>",
   "correctDesc": "<1 sentence describing what correct looks like and why it helps>",
   "coachingCue": "<memorable 1-phrase cue a coach would say poolside, e.g. 'One goggle in the water'>",
-  "svgIncorrect": "<inline SVG string, viewBox='0 0 120 80', simple side-view stick figure showing the WRONG position. Use stroke='#E7002A' for the body, a circle for the head, lines for body/arms/legs. No text inside SVG.>",
-  "svgCorrect": "<inline SVG string, viewBox='0 0 120 80', same style showing the CORRECT position. Use stroke='#007A5E'.>"
+  "incorrectPose": <pose object showing the WRONG position>,
+  "correctPose": <pose object showing the CORRECT position>
 }
 
-SVG guidelines:
-- viewBox="0 0 120 80", width/height not set (will be controlled by CSS)
-- fill="none", strokeWidth="2.5", strokeLinecap="round"
-- Draw a simple horizontal swimmer: circle for head (~r=7), line for torso, lines for arms and legs
-- Show the key difference clearly -- e.g. for head position, draw head angle differently
-- Keep it minimal -- 5 to 8 path/line/circle elements max
-- No labels or text nodes inside the SVG`;
+A pose object describes a side view of the swimmer, head to the right, lying at the water surface.
+Directions are degrees in that picture: 0 = forward (towards the head), 90 = straight down (deeper),
+-90 = straight up (out of the water), 180 = backward (towards the feet).
+{
+  "bodyDeg": <hip drop: 0 = flat, positive = hips lower than shoulders, e.g. 3 good, 15 sinking hips>,
+  "headDeg": <neck relative to the body line: 0 = in line, negative = head lifted, e.g. -35 lifted to look forward>,
+  "leadUpperDeg": <direction of the underwater (pulling) upper arm, shoulder to elbow>,
+  "leadForeDeg": <direction of that forearm, elbow to hand>,
+  "recUpperDeg": <direction of the recovering upper arm (out of the water, usually -90 to -130)>,
+  "recForeDeg": <direction of that forearm>,
+  "thighDeg": <direction hip to knee, usually 170-185>,
+  "shinDeg": <direction knee to ankle, usually 175-190; larger = knee bent with the foot lower>,
+  "supine": <true only for backstroke>,
+  "focus": <the joint whose angle is marked: "lead-elbow" | "lead-shoulder" | "recovery-elbow" | "head" | "body" | "knee" | "none">
+}
+
+Reference values (adapt them; change only what the item is about, so the difference is obvious):
+- Neutral freestyle: bodyDeg 3, headDeg 5, leadUpperDeg 30, leadForeDeg 95, recUpperDeg -110, recForeDeg 60, thighDeg 176, shinDeg 182
+- Early vertical forearm / high elbow catch: leadUpperDeg 30, leadForeDeg 95 (elbow high, forearm vertical)
+- Dropped elbow: leadUpperDeg 55, leadForeDeg -10 (elbow lowest, hand near the surface)
+- Straight arm pushing down: leadUpperDeg 75, leadForeDeg 75
+- Head lifted: headDeg -35 with bodyDeg 14 (hips sink)
+- Straight-arm recovery: recUpperDeg -90, recForeDeg -90
+- Over-bent knee kick: thighDeg 150, shinDeg 235`;
 
   const res = await fetch("/api/messages", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       model: "claude-sonnet-4-6",
-      max_tokens: 800,
+      max_tokens: 900,
       messages: [{ role: "user", content: prompt }],
     }),
   });
@@ -170,7 +188,7 @@ export function TechniqueExample({ item, stroke, accent, onClose, frames = [] })
             {(issueFrame || goodFrame) && <Label style={{ marginBottom: 10 }}>Reference</Label>}
 
             {/* Side-by-side diagrams */}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 24 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 12, marginBottom: 24 }}>
               {/* Incorrect */}
               <div style={{ border: `1px solid ${T.rule}`, borderTop: `3px solid ${T.red}` }}>
                 <div style={{ padding: "10px 12px 6px", background: "#FFF0F0" }}>
@@ -179,10 +197,7 @@ export function TechniqueExample({ item, stroke, accent, onClose, frames = [] })
                     {example.incorrectTitle}
                   </div>
                 </div>
-                <div
-                  style={{ padding: "12px", display: "flex", justifyContent: "center", background: T.offWhite }}
-                  dangerouslySetInnerHTML={{ __html: example.svgIncorrect?.replace(/<svg/, '<svg width="100%" style="max-height:80px"') }}
-                />
+                <SwimmerFigure pose={example.incorrectPose} color={T.red} />
                 <div style={{ padding: "10px 12px" }}>
                   <p style={{ fontFamily: "'Helvetica Neue',Helvetica,Arial,sans-serif", fontSize: 11, color: T.mid, lineHeight: 1.5, margin: 0 }}>
                     {example.incorrectDesc}
@@ -198,10 +213,7 @@ export function TechniqueExample({ item, stroke, accent, onClose, frames = [] })
                     {example.correctTitle}
                   </div>
                 </div>
-                <div
-                  style={{ padding: "12px", display: "flex", justifyContent: "center", background: T.offWhite }}
-                  dangerouslySetInnerHTML={{ __html: example.svgCorrect?.replace(/<svg/, '<svg width="100%" style="max-height:80px"') }}
-                />
+                <SwimmerFigure pose={example.correctPose} color="#007A5E" />
                 <div style={{ padding: "10px 12px" }}>
                   <p style={{ fontFamily: "'Helvetica Neue',Helvetica,Arial,sans-serif", fontSize: 11, color: T.mid, lineHeight: 1.5, margin: 0 }}>
                     {example.correctDesc}
