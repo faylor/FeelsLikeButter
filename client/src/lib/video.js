@@ -1,3 +1,15 @@
+import {
+  interpolateCalibration, laneLineInImage, isInLane, imageToPool, refitCalibration, DEFAULT_LANE_WIDTH,
+} from "./calibration.js";
+import { floatMask, snapRope } from "./ropeDetect.js";
+
+// How far outside the ropes (metres) the black-out mask starts, so arms that
+// reach over a rope are not cut off before pose detection.
+const MASK_MARGIN_M = 0.75;
+// How far outside the ropes (metres) a detected person may be and still
+// count as being in the swimmer's lane.
+const LANE_MARGIN_M = 0.5;
+
 // --- Pixelation ---------------------------------------------------------------
 export function pixelate(ctx, x, y, w, h, block = 14) {
   x = Math.round(x); y = Math.round(y);
@@ -83,7 +95,8 @@ function preventRopeCrossing(upper, lower, minGap = 0.025) {
 // Uses 640x360 capture -- high enough for analysis, safe on mobile memory
 export async function extractTrackedFrames(
   videoFile, initialCrop, redactZones, intervalSecs = 0.5, stroke, onProgress,
-  seedLandmarks = null, seedBb = null, ropeKeyframes = null, raceStartTime = null
+  seedLandmarks = null, seedBb = null, ropeKeyframes = null, raceStartTime = null,
+  laneWidth = DEFAULT_LANE_WIDTH
 ) {
   const OUT_W = 640, OUT_H = 360;
 
@@ -168,6 +181,8 @@ export async function extractTrackedFrames(
   }
 
   const frames = [];
+  let lastPool = null; // last tracked metric pool position { t, x }, for speed
+  let lastSnap = { upper: null, lower: null, t: null }; // ropes snapped on the previous frame
 
   // Reuse a single capture canvas -- avoids GC pressure
   const cap = document.createElement("canvas");
@@ -194,7 +209,35 @@ export async function extractTrackedFrames(
       );
 
       // 3. Interpolate rope positions from user keyframes
-      const activeRopes = ropeKeyframes ? interpolateRopes(ropeKeyframes, t, raceStartTime) : { upper: null, lower: null };
+      // Pool calibration (perspective-correct lanes) when ropes were dragged
+      // as two-point drags; otherwise fall back to the drawn lines.
+      let cal = ropeKeyframes ? interpolateCalibration(ropeKeyframes, t, laneWidth, raceStartTime) : null;
+      let activeRopes = cal
+        ? { upper: laneLineInImage(cal, 0), lower: laneLineInImage(cal, laneWidth) }
+        : ropeKeyframes ? interpolateRopes(ropeKeyframes, t, raceStartTime) : { upper: null, lower: null };
+
+      // 3b. Snap each rope to this frame's float-coloured pixels. Keyframes are
+      // seconds apart and a handheld camera pans and zooms in between, so the
+      // interpolated ropes can be half a lane off; snapping fixes that. The
+      // previous frame's snapped rope is the better guess when there is one.
+      if (activeRopes.upper || activeRopes.lower) {
+        const mask = floatMask(capCtx.getImageData(0, 0, OUT_W, OUT_H).data, OUT_W, OUT_H);
+        const recent = lastSnap.t !== null && t - lastSnap.t <= 1.0;
+        const snapped = {};
+        for (const k of ["upper", "lower"]) {
+          const guess = (recent && lastSnap[k]) || activeRopes[k];
+          const hit = guess ? snapRope(mask, OUT_W, OUT_H, guess, { window: recent && lastSnap[k] ? 0.1 : 0.18 }) : null;
+          snapped[k] = hit ? hit.rope : null;
+        }
+        lastSnap = { ...snapped, t };
+        if (snapped.upper || snapped.lower) {
+          activeRopes = { upper: snapped.upper || activeRopes.upper, lower: snapped.lower || activeRopes.lower };
+          if (cal) cal = refitCalibration(cal, activeRopes.upper, activeRopes.lower);
+        }
+      }
+      const maskRopes = cal
+        ? { upper: laneLineInImage(cal, -MASK_MARGIN_M), lower: laneLineInImage(cal, laneWidth + MASK_MARGIN_M) }
+        : activeRopes;
 
       // Log every 10 frames so we can see what's happening without flooding console
       if (idx % 10 === 0) {
@@ -212,16 +255,16 @@ export async function extractTrackedFrames(
       cleanCap.getContext("2d").drawImage(cap, 0, 0, OUT_W, OUT_H);
 
       // 4b. Mask outside lane on cap -- pure black, fully opaque
-      if (activeRopes.upper || activeRopes.lower) {
+      if (maskRopes.upper || maskRopes.lower) {
         capCtx.save();
         capCtx.globalAlpha = 1.0;
         capCtx.globalCompositeOperation = "source-over";
         capCtx.fillStyle = "#000000";
 
         // Black out above upper rope
-        if (activeRopes.upper) {
-          const uy1 = activeRopes.upper.y1 * OUT_H;
-          const uy2 = activeRopes.upper.y2 * OUT_H;
+        if (maskRopes.upper) {
+          const uy1 = maskRopes.upper.y1 * OUT_H;
+          const uy2 = maskRopes.upper.y2 * OUT_H;
           capCtx.beginPath();
           capCtx.moveTo(0, 0);
           capCtx.lineTo(OUT_W, 0);
@@ -232,9 +275,9 @@ export async function extractTrackedFrames(
         }
 
         // Black out below lower rope
-        if (activeRopes.lower) {
-          const ly1 = activeRopes.lower.y1 * OUT_H;
-          const ly2 = activeRopes.lower.y2 * OUT_H;
+        if (maskRopes.lower) {
+          const ly1 = maskRopes.lower.y1 * OUT_H;
+          const ly2 = maskRopes.lower.y2 * OUT_H;
           capCtx.beginPath();
           capCtx.moveTo(0, ly1);
           capCtx.lineTo(OUT_W, ly2);
@@ -287,8 +330,13 @@ export async function extractTrackedFrames(
               const bb = poseModule.getPoseBoundingBox(lms);
               if (!bb || bb.confidence < 0.25) return;
 
-              // Lane constraint -- skip poses outside lane ropes (post-dive)
-              if (!isDivePhase && (bb.cy < laneMinY || bb.cy > laneMaxY)) return;
+              // Lane constraint -- skip poses outside lane ropes (post-dive).
+              // With a calibration the test is done in pool metres, so it
+              // follows the perspective of the ropes instead of a y range.
+              if (!isDivePhase) {
+                if (cal) { if (!isInLane(cal, { x: bb.cx, y: bb.cy }, LANE_MARGIN_M)) return; }
+                else if (bb.cy < laneMinY || bb.cy > laneMaxY) return;
+              }
 
               // Dive phase X constraint -- only accept poses near seed position
               // prevents adjacent divers (jumping in to same or adjacent lane) being picked
@@ -405,6 +453,25 @@ export async function extractTrackedFrames(
         }
       }
 
+      // 4c. Swimmer position in the pool (metres when calibrated)
+      let pool = null;
+      if (tracked && cal && landmarks) {
+        const lh = landmarks[23], rh = landmarks[24];
+        const hipsOk = lh && rh && (lh.visibility || 0) > 0.3 && (rh.visibility || 0) > 0.3;
+        const p = hipsOk ? { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 } : { x: poseBb.cx, y: poseBb.cy };
+        const w = imageToPool(cal, p);
+        if (w) {
+          pool = { x: +w.x.toFixed(2), y: +w.y.toFixed(2), metric: cal.metric, speed: null };
+          if (cal.metric) {
+            // Speed from the previous tracked frame (raw, unsmoothed)
+            if (lastPool && t - lastPool.t > 0 && t - lastPool.t <= 1.5) {
+              pool.speed = +(Math.abs(w.x - lastPool.x) / (t - lastPool.t)).toFixed(2);
+            }
+            lastPool = { t, x: w.x };
+          }
+        }
+      }
+
       // 5. Full-frame preview canvas -- drawn from CLEAN (unmasked) frame
       const preview = document.createElement("canvas");
       preview.width = OUT_W; preview.height = OUT_H;
@@ -506,6 +573,11 @@ export async function extractTrackedFrames(
       pCtx.fillStyle = "rgba(0,0,0,0.65)"; pCtx.fillRect(0, OUT_H - 22, 110, 22);
       pCtx.fillStyle = "#fff"; pCtx.font = "10px sans-serif";
       pCtx.fillText(`${idx+1}/${times.length}  ${t.toFixed(1)}s`, 5, OUT_H - 7);
+      if (pool?.metric) {
+        const label = `${pool.x.toFixed(1)} m${pool.speed !== null ? `  ${pool.speed.toFixed(2)} m/s` : ""}`;
+        pCtx.fillStyle = "rgba(0,0,0,0.65)"; pCtx.fillRect(114, OUT_H - 22, 130, 22);
+        pCtx.fillStyle = "#fff"; pCtx.fillText(label, 119, OUT_H - 7);
+      }
       if (tracked) {
         pCtx.fillStyle = "#007A5E"; pCtx.fillRect(OUT_W - 56, OUT_H - 22, 56, 22);
         pCtx.fillStyle = "#fff"; pCtx.fillText("tracked", OUT_W - 52, OUT_H - 7);
@@ -554,7 +626,7 @@ export async function extractTrackedFrames(
       frames.push({
         preview:    preview.toDataURL("image/jpeg", 0.82).split(",")[1], // full frame for review
         data:       out.toDataURL("image/jpeg", 0.85).split(",")[1],     // cropped for Claude
-        frameIndex: idx, timestamp: t, tracked, angles, approved: true,
+        frameIndex: idx, timestamp: t, tracked, angles, pool, approved: true,
       });
 
     } catch (e) {
