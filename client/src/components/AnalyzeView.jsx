@@ -75,7 +75,7 @@ function AnalyzingScreen({ frameCount }) {
 }
 
 // --- Result panel -------------------------------------------------------------
-function ResultPanel({ result, stroke, note, onNoteChange, onSave }) {
+function ResultPanel({ result, stroke, note, onNoteChange, onSave, frames }) {
   const sc = T.strokes[stroke];
   const [exampleItem, setExampleItem] = useState(null);
 
@@ -85,6 +85,7 @@ function ResultPanel({ result, stroke, note, onNoteChange, onSave }) {
       {exampleItem && (
         <TechniqueExample
           item={exampleItem}
+          frames={frames}
           stroke={stroke}
           accent={sc.accent}
           onClose={() => setExampleItem(null)}
@@ -290,7 +291,7 @@ export function AnalyzeView({ stroke, setStroke, videoFile, setVideoFile, step, 
             </div>
           )}
           <div style={{ padding: "0 24px" }}>
-            <ResultPanel result={result} stroke={stroke} note={note} onNoteChange={setNote} onSave={onSave} />
+            <ResultPanel result={result} stroke={stroke} note={note} onNoteChange={setNote} onSave={onSave} frames={approvedFrames} />
           </div>
         </div>
       )}

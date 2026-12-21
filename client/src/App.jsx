@@ -108,8 +108,7 @@ export default function App() {
     setStep("analyzing");
     setError(null);
     try {
-      const base64Frames = approved.map(f => f.data);
-      const r = await analyzeWithClaude(base64Frames, stroke, STROKE_CHECKLISTS[stroke]);
+      const r = await analyzeWithClaude(approved, stroke, STROKE_CHECKLISTS[stroke]);
       setResult(r);
       setStep("result");
     } catch (e) {

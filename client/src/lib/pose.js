@@ -3,10 +3,16 @@
 // and mapped to CDN via importmap in index.html
 // This means the import below works at runtime but is not bundled by Rollup
 
-import { PoseLandmarker, FilesetResolver } from "@mediapipe/tasks-vision";
+import { PoseLandmarker, ObjectDetector, FilesetResolver } from "@mediapipe/tasks-vision";
 
 const WASM_PATH = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
-const MODEL_URL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+// Full (not lite) pose model: swimmers are small, flat and half under water,
+// so the extra accuracy matters more than the extra few MB.
+const MODEL_URL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task";
+// General object detector, used to find people. MediaPipe Pose finds a person
+// from their face and upper body first, which fails for a swimmer lying flat
+// with their face in the water; a COCO "person" detector does not need a face.
+const DETECTOR_URL = "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite";
 
 const LM = {
   NOSE: 0,
@@ -137,9 +143,10 @@ export function drawPoseOverlay(ctx, landmarks, W, H, stroke) {
   return angles;
 }
 
-// --- Singleton detector ------------------------------------------------------
+// --- Singleton detectors -----------------------------------------------------
 let detector    = null;
 let initPromise = null;
+let personDetector = null;
 
 export async function initPoseDetector() {
   if (detector) return detector;
@@ -152,7 +159,21 @@ export async function initPoseDetector() {
       baseOptions: { modelAssetPath: MODEL_URL, delegate: "GPU" },
       runningMode: "IMAGE",
       numPoses: 3,
+      // Defaults are 0.5 -- too strict for swimmers in splash
+      minPoseDetectionConfidence: 0.3,
+      minPosePresenceConfidence: 0.3,
     });
+    try {
+      personDetector = await ObjectDetector.createFromOptions(vision, {
+        baseOptions: { modelAssetPath: DETECTOR_URL, delegate: "GPU" },
+        runningMode: "IMAGE",
+        scoreThreshold: 0.15,
+        maxResults: 8,
+        categoryAllowlist: ["person"],
+      });
+    } catch (e) {
+      console.warn("[pose] person detector unavailable -- pose only:", e.message);
+    }
     console.log("[pose] ready");
     return detector;
   })();
@@ -178,4 +199,64 @@ export function closestPose(poses, targetCx, targetCy) {
     if (dist < bestDist) { bestDist = dist; best = { landmarks, bb }; }
   });
   return best;
+}
+
+// --- Swimmer detection: person boxes first, then pose inside each box --------
+// Returns [{ bb, landmarks }] where bb is { x, y, w, h, cx, cy, confidence }
+// in normalised frame coordinates and landmarks may be null when the box was
+// found but no pose could be fitted (the swimmer can still be tracked).
+const CROP_SIZE = 384; // pose input: each person box is enlarged to this
+
+function boxToBb(x, y, w, h, confidence) {
+  return { x, y, w, h, cx: x + w / 2, cy: y + h / 2, confidence };
+}
+
+function poseInBox(det, canvas, box) {
+  const W = canvas.width, H = canvas.height;
+  // Pad the box (arms reach outside it) and make it square-ish for the model
+  const padX = box.w * 0.25 + 0.02, padY = box.h * 0.5 + 0.03;
+  const x0 = Math.max(0, box.x - padX), y0 = Math.max(0, box.y - padY);
+  const x1 = Math.min(1, box.x + box.w + padX), y1 = Math.min(1, box.y + box.h + padY);
+  const sw = (x1 - x0) * W, sh = (y1 - y0) * H;
+  if (sw < 8 || sh < 8) return null;
+  const scale = CROP_SIZE / Math.max(sw, sh);
+  const crop = document.createElement("canvas");
+  crop.width = Math.round(sw * scale); crop.height = Math.round(sh * scale);
+  crop.getContext("2d").drawImage(canvas, x0 * W, y0 * H, sw, sh, 0, 0, crop.width, crop.height);
+  const res = det.detect(crop);
+  const lms = res?.landmarks?.[0];
+  if (!lms) return null;
+  // Map back to full-frame normalised coordinates
+  return lms.map(l => ({ ...l, x: x0 + l.x * (x1 - x0), y: y0 + l.y * (y1 - y0) }));
+}
+
+export async function detectSwimmers(canvas) {
+  const det = await initPoseDetector();
+  const out = [];
+  if (personDetector) {
+    const W = canvas.width, H = canvas.height;
+    const dets = personDetector.detect(canvas)?.detections || [];
+    for (const d of dets) {
+      const b = d.boundingBox;
+      const score = d.categories?.[0]?.score ?? 0;
+      const box = boxToBb(b.originX / W, b.originY / H, b.width / W, b.height / H, score);
+      let landmarks = null;
+      try { landmarks = poseInBox(det, canvas, box); } catch (e) { console.warn("[pose] crop pose failed:", e.message); }
+      const poseBb = landmarks ? getPoseBoundingBox(landmarks, 0.05) : null;
+      // Keep the detector's box (reliable); confidence is the better of the two
+      out.push({
+        bb: { ...box, confidence: Math.max(score, poseBb?.confidence || 0) },
+        landmarks: poseBb ? landmarks : null,
+      });
+    }
+  }
+  if (!out.length) {
+    // Fall back to whole-frame pose (the old behaviour)
+    (det.detect(canvas)?.landmarks || []).forEach(lms => {
+      const bb = getPoseBoundingBox(lms);
+      if (bb) out.push({ bb, landmarks: lms });
+    });
+  }
+  console.log(`[pose] ${out.length} swimmer(s) detected`);
+  return out;
 }

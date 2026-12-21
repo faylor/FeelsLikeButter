@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { T } from "../tokens.js";
 import { Rule, Label, Btn } from "./ui.jsx";
 import { extractPreviewFrames, extractRopeKeyframes } from "../lib/video.js";
-import { keyframeCalibration, DEFAULT_LANE_WIDTH } from "../lib/calibration.js";
+import { keyframeCalibration, interpolateCalibration, isInLane, DEFAULT_LANE_WIDTH } from "../lib/calibration.js";
 
 const BOX_COLORS = ["#E63946", "#2196F3", "#FF9800", "#9C27B0"];
 
@@ -355,6 +355,23 @@ export function VideoPreview({ videoFile, crop, onConfirm, onBack }) {
       .catch(e => { setError(e.message); setLoading(false); });
   }, [videoFile]);
 
+  // Once the lane is drawn, pick the swimmer automatically: the most
+  // confident person whose box centre is inside the lane.
+  useEffect(() => {
+    if (page !== "swimmer" || selected || !frames.length || !ropeKeyframes.length) return;
+    let best = null;
+    frames.forEach((fr, fi) => {
+      const cal = interpolateCalibration(ropeKeyframes, fr.time, laneWidth, raceStartTime);
+      if (!cal) return;
+      fr.poses.forEach(p => {
+        if (!isInLane(cal, { x: p.bb.cx, y: p.bb.cy }, 0.3)) return;
+        const score = p.bb.confidence + (p.landmarks ? 0.2 : 0);
+        if (!best || score > best.score) best = { score, frameIdx: fi, poseIdx: p.idx };
+      });
+    });
+    if (best) setSelected({ frameIdx: best.frameIdx, poseIdx: best.poseIdx });
+  }, [page, frames, ropeKeyframes, laneWidth, raceStartTime]);
+
   const handleSelect    = (fi, pi) =>
     setSelected(prev => prev?.frameIdx === fi && prev?.poseIdx === pi ? null : { frameIdx: fi, poseIdx: pi });
 
@@ -409,7 +426,7 @@ export function VideoPreview({ videoFile, crop, onConfirm, onBack }) {
         <p style={{ fontFamily: "'Helvetica Neue',Helvetica,Arial,sans-serif", fontSize: 12, color: T.muted, lineHeight: 1.6, margin: "14px 0 0" }}>
           {totalPoses === 0
             ? "No people detected. Swimmer may be underwater. Tap Retry or proceed."
-            : "Frames from ~10s in. Tap the box around your swimmer."}
+            : selected ? "Your swimmer was picked from the lane you drew. Tap another box to change." : "Tap the box around your swimmer."}
         </p>
       </div>
 
